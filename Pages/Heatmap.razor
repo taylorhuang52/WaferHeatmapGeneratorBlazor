@@ -1,0 +1,199 @@
+@page "/heatmap"
+@inject WaferDataStore Store
+@inject IJSRuntime JS
+@implements IDisposable
+
+<div class="page-heatmap">
+
+  @if (!Store.HasData)
+  {
+    <div class="no-data">
+      <div style="font-size:40px">⬡</div>
+      <p>請先在 <a href="">Home</a> 頁上傳 CSV 檔案</p>
+    </div>
+  }
+  else
+  {
+    <!-- Controls -->
+    <div class="hm-controls">
+      <div class="ctrl-group">
+        <label>參數</label>
+        <select @bind="_param" @bind:after="OnParamChanged">
+          @foreach (var p in Store.ParamNames)
+          { <option value="@p">@p</option> }
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <label><input type="checkbox" @bind="_useLo" @bind:after="Redraw" /> 下限</label>
+        <input type="number" step="0.01" @bind="_lo" @oninput="Redraw" disabled="@(!_useLo)" style="width:80px" />
+      </div>
+
+      <div class="ctrl-group">
+        <label><input type="checkbox" @bind="_useHi" @bind:after="Redraw" /> 上限</label>
+        <input type="number" step="0.01" @bind="_hi" @oninput="Redraw" disabled="@(!_useHi)" style="width:80px" />
+      </div>
+
+      <div class="ctrl-group">
+        <label>Cell W</label>
+        <input type="number" min="4" max="80" @bind="_cellW" @oninput="Redraw" style="width:56px" />
+      </div>
+
+      <div class="ctrl-group">
+        <label>Cell H</label>
+        <input type="number" min="4" max="60" @bind="_cellH" @oninput="Redraw" style="width:56px" />
+      </div>
+
+      <div class="ctrl-group">
+        <label>字型 pt</label>
+        <input type="number" min="4" max="20" @bind="_fontSize" @oninput="Redraw" style="width:50px" />
+      </div>
+
+      <button class="btn btn-blue" @onclick="Render">▶ Render</button>
+      <button class="btn btn-dim" @onclick="ExportPng" disabled="@(!_rendered)">💾 Export PNG</button>
+    </div>
+
+    <!-- Legend -->
+    <div class="hm-legend">
+      @foreach (var kv in ParamConstants.BIN_COLORS.OrderBy(x => x.Key))
+      {
+        <span class="legend-item">
+          <span class="legend-swatch" style="background:@kv.Value"></span>
+          Bin@(kv.Key) @(ParamConstants.BIN_LABELS.TryGetValue(kv.Key, out var lbl) ? lbl : "")
+        </span>
+      }
+      <span class="legend-item">
+        <span class="legend-swatch" style="background:@ParamConstants.COLOR_OUT_OF_SPEC;border:1px solid #999"></span>Out of spec
+      </span>
+      <span class="legend-item">
+        <span class="legend-swatch" style="background:#fff;border:1px solid #ccc"></span>No data
+      </span>
+    </div>
+
+    <!-- Status -->
+    @if (!string.IsNullOrEmpty(_status))
+    { <div class="hm-status">@_status</div> }
+
+    <!-- Canvas -->
+    <div class="canvas-wrap">
+      <canvas id="heatmapCanvas"></canvas>
+    </div>
+  }
+</div>
+
+@code {
+  string _param    = "";
+  bool   _useLo    = false, _useHi = false;
+  double _lo = 0,  _hi = 999;
+  int    _cellW = 28, _cellH = 18, _fontSize = 6;
+  bool   _rendered = false;
+  string _status   = "";
+
+  protected override void OnInitialized()
+  {
+    Store.OnChanged += Refresh;
+    if (Store.ParamNames.Count > 0)
+      _param = Store.ParamNames[0];
+  }
+
+  protected override async Task OnAfterRenderAsync(bool first)
+  {
+    if (first && Store.HasData && !_rendered)
+      await Render();
+  }
+
+  public void Dispose() => Store.OnChanged -= Refresh;
+  void Refresh() => InvokeAsync(StateHasChanged);
+
+  async Task OnParamChanged()
+  {
+    // Apply preset limits if available
+    if (ParamConstants.PARAM_LIMITS.TryGetValue(_param, out var lim))
+    {
+      _lo = lim.Lo; _hi = lim.Hi;
+      _useLo = _useHi = true;
+    }
+    else { _useLo = _useHi = false; }
+    await Render();
+  }
+
+  async Task Redraw() => await Task.CompletedTask; // user edits — render on button
+
+  async Task Render()
+  {
+    if (string.IsNullOrEmpty(_param)) return;
+    _status = $"Rendering {_param}…"; StateHasChanged();
+
+    // Reload param values
+    var wafers = Store.Wafers;
+    byte[] csvBytes = Store.CsvBytes;
+    List<string> headers = Store.Headers;
+    string param = _param;
+
+    await Task.Run(() => CsvParser.ReloadParam(csvBytes, headers, wafers, param));
+
+    // Build canvas draw instructions
+    var instructions = BuildDrawInstructions(wafers, param);
+
+    // Send to JS Canvas renderer
+    await JS.InvokeVoidAsync("waferHelper.renderHeatmap", "heatmapCanvas",
+        instructions, Store.CsvBase, param,
+        _useLo ? _lo : (double?)null,
+        _useHi ? _hi : (double?)null);
+
+    _rendered = true;
+    _status = $"完成 — {Store.Wafers.Count} wafer(s)";
+    StateHasChanged();
+  }
+
+  async Task ExportPng()
+  {
+    string fname = $"{Store.CsvBase}_{_param}_heatmap.png";
+    await JS.InvokeVoidAsync("waferHelper.exportCanvasPng", "heatmapCanvas", fname);
+  }
+
+  // Build a serialisable instruction set for the JS canvas renderer
+  object BuildDrawInstructions(Dictionary<int, List<DieRecord>> wafers, string param)
+  {
+    var sortedIds = wafers.Keys.OrderBy(k => k).ToList();
+    int maxX = wafers.Values.SelectMany(l => l).Max(d => d.X);
+    int maxY = wafers.Values.SelectMany(l => l).Max(d => d.Y);
+
+    const int COLS = 4;
+    int perCol = (int)Math.Ceiling(sortedIds.Count / (double)COLS);
+
+    // Build grid: columns from left, each column has wafers ordered bottom-to-top
+    var grid = new List<List<int>>();
+    for (int c = 0; c < COLS; c++)
+    {
+      var band = sortedIds.Skip(c * perCol).Take(perCol).ToList();
+      band.Reverse();
+      grid.Add(band);
+    }
+
+    // Serialise wafer die data
+    var waferData = new List<object>();
+    foreach (var id in sortedIds)
+    {
+      var dies = new List<object>();
+      foreach (var d in wafers[id])
+        dies.Add(new { x = d.X, y = d.Y, bin = d.Bin, val = d.HasValue ? (double?)d.Value : null });
+      waferData.Add(new { id, dies });
+    }
+
+    return new
+    {
+      grid         = grid,
+      waferData    = waferData,
+      maxX, maxY,
+      cellW        = _cellW,
+      cellH        = _cellH,
+      fontSize     = _fontSize,
+      binColors    = ParamConstants.BIN_COLORS,
+      colorOos     = ParamConstants.COLOR_OUT_OF_SPEC,
+      colorMissing = ParamConstants.COLOR_MISSING,
+      loLimit      = _useLo ? _lo : (double?)null,
+      hiLimit      = _useHi ? _hi : (double?)null,
+    };
+  }
+}

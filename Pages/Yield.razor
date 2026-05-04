@@ -1,0 +1,126 @@
+@page "/yield"
+@inject WaferDataStore Store
+@inject IJSRuntime JS
+@implements IDisposable
+
+<div class="page-yield">
+
+  @if (!Store.HasData)
+  {
+    <div class="no-data">
+      <div style="font-size:40px">📊</div>
+      <p>請先在 <a href="">Home</a> 頁上傳 CSV 檔案</p>
+    </div>
+  }
+  else
+  {
+    <div class="yield-header">
+      <span>良率計算 &nbsp;|&nbsp; 分母：<b>@ParamConstants.WAFER_DIE_TOTAL</b> dies/wafer &nbsp;|&nbsp;
+        測項：<b>@string.Join(", ", ParamConstants.YIELD_PARAMS.OrderBy(s => s))</b>
+      </span>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-dim" @onclick="CopyTable">複製表格</button>
+        <button class="btn btn-blue" @onclick="ExportCsv">⬇ 匯出 CSV</button>
+      </div>
+    </div>
+
+    <!-- Bar chart via canvas -->
+    <canvas id="yieldChart" style="width:100%;height:140px;background:#fff;display:block"></canvas>
+
+    <!-- Table -->
+    <div class="yield-table-wrap">
+      <table class="yield-table">
+        <thead>
+          <tr>
+            <th>Wafer ID</th>
+            <th>量測 Dies</th>
+            <th>Pass</th>
+            <th>Fail</th>
+            <th>良率 (%)</th>
+          </tr>
+        </thead>
+        <tbody>
+          @foreach (var r in _results)
+          {
+            <tr class="@RowCls(r)">
+              <td>@r.WaferId</td>
+              <td>@r.MeasuredDies</td>
+              <td>@r.PassCount</td>
+              <td>@r.FailCount</td>
+              <td class="yield-cell">@r.Yield.ToString("F2") %</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Average -->
+    @if (_results.Count > 0)
+    {
+      double avg = _results.Average(r => r.Yield);
+      <div class="yield-avg">平均良率：<b>@avg.ToString("F2") %</b>（共 @_results.Count 片 wafer）</div>
+    }
+  }
+</div>
+
+@code {
+  List<YieldResult> _results = new();
+
+  protected override void OnInitialized()
+  {
+    Store.OnChanged += Refresh;
+    Calculate();
+  }
+
+  protected override async Task OnAfterRenderAsync(bool first)
+  {
+    if (_results.Count > 0)
+      await DrawChart();
+  }
+
+  public void Dispose() => Store.OnChanged -= Refresh;
+
+  void Refresh()
+  {
+    Calculate();
+    InvokeAsync(async () => { StateHasChanged(); await DrawChart(); });
+  }
+
+  void Calculate()
+  {
+    _results = Store.HasData
+        ? YieldCalculator.Calculate(Store.FullDies)
+        : new List<YieldResult>();
+  }
+
+  async Task DrawChart()
+  {
+    if (_results.Count == 0) return;
+    var data = _results.Select(r => new { id = r.WaferId, yield = r.Yield }).ToList();
+    await JS.InvokeVoidAsync("waferHelper.drawYieldChart", "yieldChart", data);
+  }
+
+  static string RowCls(YieldResult r) =>
+    r.Yield < 75  ? "row-red" :
+    r.Yield < 90  ? "row-yellow" : "row-ok";
+
+  async Task CopyTable()
+  {
+    var sb = new System.Text.StringBuilder();
+    sb.AppendLine("Wafer ID\t量測 Dies\tPass\tFail\t良率 (%)");
+    foreach (var r in _results)
+      sb.AppendLine($"{r.WaferId}\t{r.MeasuredDies}\t{r.PassCount}\t{r.FailCount}\t{r.Yield:F2}");
+    await JS.InvokeVoidAsync("navigator.clipboard.writeText", sb.ToString());
+  }
+
+  async Task ExportCsv()
+  {
+    var sb = new System.Text.StringBuilder();
+    sb.AppendLine("Wafer_ID,Measured_Dies,Pass,Fail,Yield(%)");
+    foreach (var r in _results)
+      sb.AppendLine($"{r.WaferId},{r.MeasuredDies},{r.PassCount},{r.FailCount},{r.Yield:F2}");
+    byte[] bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+    string fname = Store.CsvBase + "_yield.csv";
+    await JS.InvokeVoidAsync("waferHelper.downloadFile", fname, bytes);
+  }
+}

@@ -1,0 +1,158 @@
+@page "/"
+@inject WaferDataStore Store
+@inject IJSRuntime JS
+@implements IDisposable
+
+<div class="page-home">
+  <div class="home-card">
+    <h2>📂 上傳 Wafer 資料</h2>
+    <p class="sub">支援 CSV 格式。XLS 請先用「XLS → CSV 轉換」功能轉換後上傳。</p>
+
+    <!-- Drop zone -->
+    <div class="drop-zone @(_drag ? "drag-over" : "")"
+         style="position:relative;overflow:hidden"
+         @ondragover:preventDefault="true" @ondragover="()=>_drag=true"
+         @ondragleave="()=>_drag=false"
+         @ondrop:preventDefault="true" @ondrop="OnDrop">
+      <div class="dz-icon">📄</div>
+      <p><strong>Click to browse</strong> or drag & drop</p>
+      <p class="dz-sub">CSV / XLS files</p>
+      <InputFile multiple OnChange="OnFiles" accept=".csv,.xls,.xlsx"
+                 style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer" />
+    </div>
+
+    @if (!string.IsNullOrEmpty(_status))
+    {
+      <div class="status-msg @(_isErr ? "err" : "ok")">@_status</div>
+    }
+
+    @if (Store.HasData)
+    {
+      <div class="info-box">
+        <div>📁 <b>@Store.FileName</b></div>
+        <div>Wafers: <b>@Store.Wafers.Count</b> &nbsp;|&nbsp;
+             Dies: <b>@Store.Wafers.Values.Sum(l => l.Count)</b> &nbsp;|&nbsp;
+             Parameters: <b>@Store.ParamNames.Count</b></div>
+        <div style="margin-top:8px;display:flex;gap:10px">
+          <a class="btn btn-blue" href="heatmap">🌡 View Heatmap →</a>
+          <a class="btn btn-green" href="yield">📊 View Yield →</a>
+          <button class="btn btn-dim" @onclick="Store.Clear">✕ Clear</button>
+        </div>
+      </div>
+    }
+  </div>
+
+  <!-- XLS Converter card -->
+  <div class="home-card" style="margin-top:24px">
+    <h2>🔄 XLS → CSV 轉換</h2>
+    <p class="sub">上傳 XLS 檔案，自動解析 LoggerData 分頁並轉換為 CSV 下載。</p>
+
+    <div class="drop-zone @(_dragXls ? "drag-over" : "")"
+         style="position:relative;overflow:hidden"
+         @ondragover:preventDefault="true" @ondragover="()=>_dragXls=true"
+         @ondragleave="()=>_dragXls=false"
+         @ondrop:preventDefault="true" @ondrop="OnDropXls">
+      <div class="dz-icon">📊</div>
+      <p><strong>Click to browse</strong> or drag & drop XLS</p>
+      <InputFile OnChange="OnXlsFile" accept=".xls"
+                 style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer" />
+    </div>
+
+    @if (_xlsBusy)
+    {
+      <div class="status-msg ok">⏳ 轉換中…</div>
+    }
+    @if (!string.IsNullOrEmpty(_xlsStatus))
+    {
+      <div class="status-msg @(_xlsErr ? "err" : "ok")">@_xlsStatus</div>
+    }
+  </div>
+</div>
+
+@code {
+  bool _drag = false, _dragXls = false;
+  string _status = "", _xlsStatus = "";
+  bool _isErr = false, _xlsErr = false, _xlsBusy = false;
+
+  protected override void OnInitialized() => Store.OnChanged += Refresh;
+  public void Dispose() => Store.OnChanged -= Refresh;
+  void Refresh() => InvokeAsync(StateHasChanged);
+
+  // ── CSV upload ────────────────────────────────────────────────
+  async Task OnFiles(InputFileChangeEventArgs e)
+  {
+    _drag = false;
+    foreach (var f in e.GetMultipleFiles(10))
+    {
+      string ext = Path.GetExtension(f.Name).ToLowerInvariant();
+      if (ext == ".csv")
+      {
+        await LoadCsvFile(f);
+        return;
+      }
+      if (ext == ".xls" || ext == ".xlsx")
+      {
+        await ConvertAndLoadXls(f);
+        return;
+      }
+    }
+  }
+
+  async Task OnDrop(DragEventArgs _)
+  {
+    _drag = false;
+    // files handled by InputFile's @ondrop bubbling
+  }
+
+  async Task LoadCsvFile(IBrowserFile f)
+  {
+    try
+    {
+      _status = "載入中…"; _isErr = false; StateHasChanged();
+      using var ms = new MemoryStream();
+      await f.OpenReadStream(50 * 1024 * 1024).CopyToAsync(ms);
+      Store.Load(f.Name, ms.ToArray());
+      _status = $"✓ 已載入 {Store.Wafers.Count} 片 wafer，共 {Store.Wafers.Values.Sum(l => l.Count)} dies";
+    }
+    catch (Exception ex) { _status = "❌ " + ex.Message; _isErr = true; }
+    StateHasChanged();
+  }
+
+  // ── XLS upload & convert ──────────────────────────────────────
+  async Task OnXlsFile(InputFileChangeEventArgs e)
+  {
+    _dragXls = false;
+    var f = e.GetMultipleFiles(1).FirstOrDefault();
+    if (f != null) await ConvertAndLoadXls(f);
+  }
+
+  async Task OnDropXls(DragEventArgs _) => _dragXls = false;
+
+  async Task ConvertAndLoadXls(IBrowserFile f)
+  {
+    try
+    {
+      _xlsBusy = true; _xlsStatus = ""; _xlsErr = false; StateHasChanged();
+      using var ms = new MemoryStream();
+      await f.OpenReadStream(100 * 1024 * 1024).CopyToAsync(ms);
+      byte[] xlsBytes = ms.ToArray();
+
+      string csvText = await Task.Run(() =>
+      {
+        var parser = new XlsBiffParser();
+        return parser.Convert(xlsBytes);
+      });
+
+      // Download the CSV
+      string csvName = Path.GetFileNameWithoutExtension(f.Name) + "_converted.csv";
+      byte[] csvBytes = System.Text.Encoding.UTF8.GetBytes(csvText);
+      await JS.InvokeVoidAsync("waferHelper.downloadFile", csvName, csvBytes);
+
+      // Also auto-load into Store
+      Store.Load(csvName, csvBytes);
+      _xlsStatus = $"✓ 轉換完成，已自動下載 {csvName} 並載入 {Store.Wafers.Count} 片 wafer";
+    }
+    catch (Exception ex) { _xlsStatus = "❌ " + ex.Message; _xlsErr = true; }
+    finally { _xlsBusy = false; StateHasChanged(); }
+  }
+}

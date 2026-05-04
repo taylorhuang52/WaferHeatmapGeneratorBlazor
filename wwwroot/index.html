@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Wafer Heatmap Generator</title>
+<base href="/" />
+<style>
+/* ── CSS Variables ───────────────────────────────────────── */
+:root {
+  --bg:      #f4f5f8;
+  --panel:   #ffffff;
+  --border:  #dde1ea;
+  --accent:  #0078d4;
+  --accent2: #00b050;
+  --text:    #1e1e2e;
+  --sub:     #6b7280;
+  --ok:      #16a34a;
+  --warn:    #ca8a04;
+  --err:     #dc2626;
+  --radius:  8px;
+  --shadow:  0 2px 8px rgba(0,0,0,.08);
+}
+*,*::before,*::after { box-sizing:border-box; margin:0; padding:0; }
+html,body { height:100%; font-family:"Segoe UI",system-ui,sans-serif;
+            background:var(--bg); color:var(--text); font-size:14px; }
+#app { height:100%; }
+.app-shell { display:flex; flex-direction:column; height:100vh; }
+
+/* ── Nav bar ─────────────────────────────────────────────── */
+.nav-bar {
+  display:flex; align-items:center; gap:6px;
+  background:#fff; border-bottom:1px solid var(--border);
+  padding:0 20px; height:48px;
+  box-shadow:0 1px 4px rgba(0,0,0,.06);
+  flex-shrink:0;
+}
+.nav-brand { font-weight:700; font-size:15px; color:var(--accent); margin-right:16px; }
+.nav-link {
+  padding:6px 14px; border-radius:var(--radius); text-decoration:none;
+  color:var(--sub); font-weight:500; transition:.15s;
+}
+.nav-link:hover { background:#f0f4ff; color:var(--accent); }
+.nav-link.active { background:#e8f0fe; color:var(--accent); font-weight:600; }
+
+/* ── Page body ───────────────────────────────────────────── */
+.page-body { flex:1; overflow:auto; padding:24px; }
+
+/* ── Shared buttons ──────────────────────────────────────── */
+.btn {
+  border:none; border-radius:var(--radius); padding:0 16px; height:34px;
+  font-size:13px; font-weight:600; cursor:pointer; transition:.15s;
+  text-decoration:none; display:inline-flex; align-items:center; gap:4px;
+}
+.btn:hover { filter:brightness(1.1); }
+.btn:disabled { opacity:.4; cursor:not-allowed; }
+.btn-blue  { background:var(--accent);  color:#fff; }
+.btn-green { background:var(--accent2); color:#fff; }
+.btn-dim   { background:#f1f3f7; color:var(--sub); border:1px solid var(--border); }
+
+/* ── HOME PAGE ───────────────────────────────────────────── */
+.page-home { max-width:700px; margin:0 auto; }
+.home-card {
+  background:var(--panel); border-radius:12px; padding:28px 32px;
+  box-shadow:var(--shadow); border:1px solid var(--border);
+}
+.home-card h2 { font-size:17px; margin-bottom:6px; }
+.home-card .sub { color:var(--sub); font-size:13px; margin-bottom:18px; }
+
+.drop-zone {
+  border:2px dashed var(--border); border-radius:var(--radius);
+  padding:36px 20px; text-align:center; cursor:pointer;
+  transition:.2s; background:#fafbfc;
+}
+.drop-zone:hover,.drop-zone.drag-over {
+  border-color:var(--accent); background:#f0f6ff;
+}
+.dz-icon  { font-size:36px; margin-bottom:10px; }
+.dz-sub   { color:var(--sub); font-size:12px; margin-top:4px; }
+
+.status-msg {
+  margin-top:12px; padding:10px 14px; border-radius:var(--radius);
+  font-size:13px;
+}
+.status-msg.ok  { background:#f0fdf4; color:var(--ok); border:1px solid #bbf7d0; }
+.status-msg.err { background:#fef2f2; color:var(--err);border:1px solid #fecaca; }
+
+.info-box {
+  margin-top:16px; padding:16px 18px; background:#f0f6ff;
+  border:1px solid #bfdbfe; border-radius:var(--radius);
+  font-size:13px; line-height:2;
+}
+
+/* ── HEATMAP PAGE ────────────────────────────────────────── */
+.page-heatmap { display:flex; flex-direction:column; gap:12px; }
+
+.hm-controls {
+  display:flex; flex-wrap:wrap; align-items:center; gap:12px;
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:var(--radius); padding:12px 16px;
+  box-shadow:var(--shadow);
+}
+.ctrl-group { display:flex; align-items:center; gap:6px; font-size:13px; }
+.ctrl-group label { color:var(--sub); white-space:nowrap; }
+.ctrl-group select,
+.ctrl-group input[type=number] {
+  border:1px solid var(--border); border-radius:6px;
+  padding:4px 8px; font-size:13px; background:#fff;
+}
+.ctrl-group input[type=number]:disabled { opacity:.5; }
+
+.hm-legend {
+  display:flex; flex-wrap:wrap; gap:12px; align-items:center;
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:var(--radius); padding:8px 16px; font-size:12px;
+}
+.legend-item { display:flex; align-items:center; gap:5px; }
+.legend-swatch { width:16px; height:14px; display:inline-block;
+                  border-radius:2px; flex-shrink:0; }
+
+.hm-status { font-size:12px; color:var(--sub); padding:2px 4px; }
+
+.canvas-wrap { overflow:auto; background:#e8eaf0;
+               border:1px solid var(--border); border-radius:var(--radius);
+               padding:12px; }
+#heatmapCanvas { display:block; }
+
+.no-data {
+  text-align:center; padding:80px 20px; color:var(--sub);
+  display:flex; flex-direction:column; align-items:center; gap:12px;
+}
+.no-data a { color:var(--accent); }
+
+/* ── YIELD PAGE ──────────────────────────────────────────── */
+.page-yield { display:flex; flex-direction:column; gap:12px; max-width:900px; }
+
+.yield-header {
+  display:flex; justify-content:space-between; align-items:center;
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:var(--radius); padding:12px 16px;
+  font-size:13px; box-shadow:var(--shadow);
+}
+.yield-header b { color:var(--accent); }
+
+#yieldChart {
+  border:1px solid var(--border); border-radius:var(--radius);
+  background:#fff; box-shadow:var(--shadow);
+}
+
+.yield-table-wrap {
+  overflow:auto; border:1px solid var(--border);
+  border-radius:var(--radius); box-shadow:var(--shadow);
+}
+.yield-table {
+  width:100%; border-collapse:collapse; font-size:13px;
+  font-family:Consolas,monospace;
+}
+.yield-table thead th {
+  background:#eef2fb; padding:10px 14px; text-align:center;
+  font-weight:700; color:#2c3e70; border-bottom:2px solid var(--border);
+  position:sticky; top:0; z-index:1;
+}
+.yield-table tbody td {
+  padding:8px 14px; text-align:center; border-bottom:1px solid #f0f2f7;
+}
+.yield-table tbody tr:last-child td { border-bottom:none; }
+.yield-table tbody tr:hover { background:#f8faff; }
+
+.row-ok     { background:#fff; }
+.row-yellow { background:#fefce8; color:#713f12; }
+.row-red    { background:#fef2f2; color:#7f1d1d; }
+.yield-cell { font-weight:700; }
+
+.yield-avg {
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:var(--radius); padding:12px 16px; font-size:14px;
+  box-shadow:var(--shadow);
+}
+.yield-avg b { color:var(--ok); font-size:16px; }
+
+/* ── Blazor loading ──────────────────────────────────────── */
+#blazor-error-ui {
+  display:none; background:#fef2f2; color:var(--err);
+  padding:10px 16px; position:fixed; bottom:0; width:100%;
+  text-align:center; font-size:13px; border-top:1px solid #fecaca;
+}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div style="display:flex;height:100vh;align-items:center;justify-content:center;
+              flex-direction:column;gap:14px;color:#6b7280">
+    <div style="font-size:44px">⬡</div>
+    <div style="font-size:14px;font-weight:500">Loading Wafer Heatmap Generator…</div>
+    <div style="width:220px;height:4px;background:#e5e7eb;border-radius:2px;overflow:hidden">
+      <div style="height:100%;background:linear-gradient(90deg,#0078d4,#00b050);
+                  animation:ld 1.2s ease-in-out infinite alternate;border-radius:2px"></div>
+    </div>
+    <style>@keyframes ld{from{width:0%}to{width:100%}}</style>
+  </div>
+</div>
+
+<div id="blazor-error-ui">
+  An error occurred. <a href="">Reload</a>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════════
+//  waferHelper  –  JS utilities called from Blazor via IJSRuntime
+// ════════════════════════════════════════════════════════════
+window.waferHelper = {
+
+  // ── File download ───────────────────────────────────────────
+  downloadFile(fileName, bytes) {
+    const blob = new Blob([new Uint8Array(bytes)]);
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href = url; a.download = fileName; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  },
+
+  // ── Export canvas as PNG ────────────────────────────────────
+  exportCanvasPng(canvasId, fileName) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    canvas.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      const a   = document.createElement('a');
+      a.href = url; a.download = fileName; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }, 'image/png');
+  },
+
+  // ── Yield bar chart ─────────────────────────────────────────
+  drawYieldChart(canvasId, data) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas || !data.length) return;
+
+    // Set physical pixel size
+    const dpr = window.devicePixelRatio || 1;
+    const W   = canvas.clientWidth  || canvas.offsetWidth  || 800;
+    const H   = canvas.clientHeight || canvas.offsetHeight || 140;
+    canvas.width  = W * dpr;
+    canvas.height = H * dpr;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+
+    const padL=46, padR=12, padT=12, padB=28;
+    const cW = W - padL - padR;
+    const cH = H - padT - padB;
+
+    // Grid lines & Y labels
+    ctx.strokeStyle = '#e5e7eb';
+    ctx.fillStyle   = '#9ca3af';
+    ctx.font        = '10px Arial';
+    ctx.textAlign   = 'right';
+    for (let pct = 0; pct <= 100; pct += 20) {
+      const gy = padT + cH - cH * pct / 100;
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + cW, gy); ctx.stroke();
+      ctx.fillText(pct + '%', padL - 4, gy + 4);
+    }
+
+    // Bars
+    const n  = data.length;
+    const bw = Math.max(4, cW / n - 2);
+    data.forEach((d, i) => {
+      const x  = padL + i * cW / n + (cW / n - bw) / 2;
+      const bh = cH * d.yield / 100;
+      const y  = padT + cH - bh;
+
+      ctx.fillStyle = d.yield >= 95 ? '#22c55e'
+                    : d.yield >= 85 ? '#86efac'
+                    : d.yield >= 70 ? '#facc15'
+                    : d.yield >= 50 ? '#fb923c'
+                    :                 '#ef4444';
+      ctx.fillRect(x, y, bw, bh);
+
+      // Wafer ID label
+      ctx.fillStyle   = '#374151';
+      ctx.font        = '10px Arial';
+      ctx.textAlign   = 'center';
+      ctx.fillText('#' + d.id, x + bw / 2, padT + cH + 16);
+    });
+
+    // Axes
+    ctx.strokeStyle = '#9ca3af';
+    ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + cH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, padT + cH); ctx.lineTo(padL + cW, padT + cH); ctx.stroke();
+  },
+
+  // ── Heatmap canvas renderer ─────────────────────────────────
+  renderHeatmap(canvasId, inst, fileBase, paramName, loLimit, hiLimit) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+
+    const {
+      grid, waferData, maxX, maxY,
+      cellW, cellH, fontSize,
+      binColors, colorOos, colorMissing
+    } = inst;
+
+    const COLS        = grid.length;
+    const ROWS        = Math.max(...grid.map(col => col.length));
+    const TITLE_H     = 40;
+    const LABEL_H     = 18;
+    const PAD_X       = 10;
+    const PAD_Y       = 14;
+    const MARGIN      = 20;
+
+    const waferW = maxX * cellW;
+    const waferH = maxY * cellH;
+    const totalW = MARGIN * 2 + COLS * waferW + (COLS - 1) * PAD_X;
+    const totalH = MARGIN * 2 + TITLE_H
+                 + ROWS * (LABEL_H + waferH)
+                 + (ROWS - 1) * PAD_Y;
+
+    canvas.width  = totalW;
+    canvas.height = totalH;
+
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, totalW, totalH);
+
+    // Title
+    let limitSuffix = '';
+    if (loLimit !== null || hiLimit !== null) {
+      const lo = loLimit !== null ? loLimit.toFixed(4) : '-∞';
+      const hi = hiLimit !== null ? hiLimit.toFixed(4) : '+∞';
+      limitSuffix = `  [${lo} ~ ${hi}]`;
+    }
+    const title = `${fileBase} ${paramName} Heatmap${limitSuffix}`;
+    ctx.font      = 'bold 13px Arial';
+    ctx.fillStyle = '#0050c8';
+    ctx.textAlign = 'center';
+    ctx.fillText(title, totalW / 2, MARGIN + 26);
+
+    // Build wafer lookup: id → { (x,y) → die }
+    const waferMap = {};
+    waferData.forEach(w => {
+      const lu = {};
+      w.dies.forEach(d => { lu[`${d.x},${d.y}`] = d; });
+      waferMap[w.id] = lu;
+    });
+
+    ctx.font      = `${fontSize}px Arial`;
+    ctx.textAlign = 'center';
+
+    for (let col = 0; col < COLS; col++) {
+      for (let row = 0; row < grid[col].length; row++) {
+        const wid = grid[col][row];
+        const ox  = MARGIN + col * (waferW + PAD_X);
+        const oy  = MARGIN + TITLE_H + row * (LABEL_H + waferH + PAD_Y);
+
+        // Wafer label
+        ctx.font      = 'bold 8px Arial';
+        ctx.fillStyle = '#222';
+        ctx.textAlign = 'left';
+        ctx.fillText('#' + wid, ox, oy + 12);
+        ctx.textAlign = 'center';
+        ctx.font      = `${fontSize}px Arial`;
+
+        const lu = waferMap[wid] || {};
+        const dyBase = oy + LABEL_H;
+
+        for (let dy = maxY; dy >= 1; dy--) {
+          for (let dx = 1; dx <= maxX; dx++) {
+            const px = ox + (dx - 1) * cellW;
+            const py = dyBase + (maxY - dy) * cellH;
+            const key = `${dx},${dy}`;
+            const die = lu[key];
+
+            if (!die) {
+              ctx.fillStyle = colorMissing;
+              ctx.fillRect(px, py, cellW - 1, cellH - 1);
+              continue;
+            }
+
+            // Out-of-spec check
+            let oos = false;
+            if (die.val !== null) {
+              if (loLimit !== null && die.val < loLimit) oos = true;
+              if (hiLimit !== null && die.val > hiLimit) oos = true;
+            }
+
+            ctx.fillStyle = oos
+              ? colorOos
+              : (binColors[die.bin] || '#a0a0a0');
+            ctx.fillRect(px, py, cellW - 1, cellH - 1);
+
+            // Value label
+            if (die.val !== null) {
+              const label = Number(die.val).toPrecision(4)
+                              .replace(/\.?0+$/, '');
+              ctx.fillStyle = oos ? '#a00000' : '#000';
+              ctx.fillText(label, px + cellW / 2, py + cellH / 2 + fontSize * 0.35);
+            }
+          }
+        }
+      }
+    }
+  }
+};
+</script>
+
+<script src="_framework/blazor.webassembly.js"></script>
+</body>
+</html>
